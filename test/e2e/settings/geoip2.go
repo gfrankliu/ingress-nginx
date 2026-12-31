@@ -18,9 +18,9 @@ package settings
 
 import (
 	"context"
+	_ "embed" // for the test database
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 
 	"github.com/onsi/ginkgo/v2"
@@ -31,9 +31,10 @@ import (
 	"k8s.io/ingress-nginx/test/e2e/framework"
 )
 
-// testdataURL is the raw file, not github.com's /blob/ page for it: the page
-// is served by GitHub's web front end, which can fail while the file host works.
-const testdataURL = "https://raw.githubusercontent.com/maxmind/MaxMind-DB/5a0be1c0320490b8e4379dbd5295a18a648ff156/test-data/GeoLite2-Country-Test.mmdb"
+// testDB is bundled so that the test does not depend on a download.
+//
+//go:embed testdata/GeoLite2-Country-Test.mmdb
+var testDB []byte
 
 var _ = framework.DescribeSetting("Geoip2", func() {
 	f := framework.NewDefaultFramework("geoip2")
@@ -57,9 +58,8 @@ var _ = framework.DescribeSetting("Geoip2", func() {
 		assert.Nil(ginkgo.GinkgoT(), err, "updating ingress controller deployment flags")
 
 		filename := fmt.Sprintf("/etc/ingress-controller/geoip/%s.mmdb", edition)
-		exec, err := f.ExecIngressPod(fmt.Sprintf(`sh -c "mkdir -p '%s' && wget -O '%s' '%s' 2>&1"`, filepath.Dir(filename), filename, testdataURL))
-		framework.Logf(exec)
-		assert.Nil(ginkgo.GinkgoT(), err, fmt.Sprintln("error downloading test geoip2 db", filename))
+		err = f.WriteIngressPodFile(filename, testDB)
+		assert.Nil(ginkgo.GinkgoT(), err, "writing test geoip2 db")
 
 		f.UpdateNginxConfigMapData("use-geoip2", "true")
 		f.WaitForNginxConfiguration(
@@ -134,9 +134,8 @@ var _ = framework.DescribeSetting("Geoip2", func() {
 		assert.Nil(ginkgo.GinkgoT(), err, "updating ingress controller deployment flags")
 
 		filename := fmt.Sprintf("/etc/ingress-controller/geoip/%s.mmdb", edition)
-		exec, err := f.ExecIngressPod(fmt.Sprintf(`sh -c "mkdir -p '%s' && wget -O '%s' '%s' 2>&1"`, filepath.Dir(filename), filename, testdataURL))
-		framework.Logf(exec)
-		assert.Nil(ginkgo.GinkgoT(), err, fmt.Sprintln("error downloading test geoip2 db", filename))
+		err = f.WriteIngressPodFile(filename, testDB)
+		assert.Nil(ginkgo.GinkgoT(), err, "writing test geoip2 db")
 
 		f.SetNginxConfigMapData(map[string]string{
 			"use-geoip2":                   "true",
