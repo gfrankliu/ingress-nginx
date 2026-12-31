@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -81,6 +82,23 @@ func (f *Framework) ExecCommand(pod *corev1.Pod, command string) (string, error)
 	}
 
 	return execOut.String(), nil
+}
+
+// WriteIngressPodFile writes a file inside the ingress controller pod, creating
+// its directory if needed
+func (f *Framework) WriteIngressPodFile(filename string, data []byte) error {
+	script := fmt.Sprintf("mkdir -p '%s' && cat > '%s'", filepath.Dir(filename), filename)
+
+	//nolint:gosec // Ignore G204 error
+	cmd := exec.Command(KubectlPath, "exec", "--stdin", "--namespace", f.pod.Namespace, f.pod.Name, "--container", "controller", "--", "sh", "-c", script)
+	cmd.Stdin = bytes.NewReader(data)
+
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("could not write %s: %w: %s", filename, err, output)
+	}
+
+	return nil
 }
 
 // NamespaceContent executes a kubectl command that returns information about
