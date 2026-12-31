@@ -1,0 +1,137 @@
+Backported to nginx 1.27.1 from nginx release-1.30.9.
+
+Completes the CVE-2026-42533 backport (40_nginx-1.27.1-CVE-2026-42533.patch),
+which left out the ngx_http_rewrite_module half of a8289aa69c74 because NDK's
+set_escape_uri crashed without the new end code.  f496c50c51c9 made the end
+code optional: codes that omit it, such as those NDK compiles, keep the old
+behaviour, and "set" and "if" no longer return uninitialized bytes when a
+value is shorter than its predicted length.
+
+Upstream-Commit: 97e40e59b7b4ad6aa36f54ce4f1e64d1e98f24cb
+Author: Roman Arutyunyan
+
+Script: avoid garbage at the end of the result string
+
+If the script result turned out to be shorter than its predicted
+length, the result string contained uninitialized bytes at the end.
+The fix is to cut the result string by its actual size.
+
+The following locations returned trailing garbage to the client with
+URI "/1234abcd".
+
+    map $uri $foo {
+        ~^/(?<bar>[0-9]).*$ $bar;
+    }
+
+    location ~(?<bar>[0-9]*)[a-z]*$ {
+        return 200 $1:$foo;
+    }
+
+    location ~(?<bar>[0-9]*)[a-z]*$ {
+        set $qux $1:$foo;
+        return 200 $qux;
+    }
+
+Upstream-Commit: f496c50c51c9d40339a021e602ddb9a190137afd
+Author: Aleksei Bavshin
+
+Script: improved compatibility of complex value codes
+
+In a8289aa69c74, we introduced a new code to finalize the evaluation of
+a complex value, deferring the stack update to this new code.  However,
+the change inadvertently broke compatibility with several third-party
+modules that were reusing ngx_http_script_complex_value_code.
+
+This change relegates omitted ngx_http_script_complex_value_end_code
+from crash to a potential read of uninitialized bytes at the end of the
+allocated buffer.
+
+---
+diff --git a/src/http/modules/ngx_http_rewrite_module.c b/src/http/modules/ngx_http_rewrite_module.c
+index ff3b68716..eefe4c8c8 100644
+--- a/src/http/modules/ngx_http_rewrite_module.c
++++ b/src/http/modules/ngx_http_rewrite_module.c
+@@ -966,10 +966,11 @@ static char *
+ ngx_http_rewrite_value(ngx_conf_t *cf, ngx_http_rewrite_loc_conf_t *lcf,
+     ngx_str_t *value)
+ {
+-    ngx_int_t                              n;
+-    ngx_http_script_compile_t              sc;
+-    ngx_http_script_value_code_t          *val;
+-    ngx_http_script_complex_value_code_t  *complex;
++    ngx_int_t                                  n;
++    ngx_http_script_compile_t                  sc;
++    ngx_http_script_value_code_t              *val;
++    ngx_http_script_complex_value_code_t      *complex;
++    ngx_http_script_complex_value_end_code_t  *complex_end;
+ 
+     n = ngx_http_script_variables_count(value);
+ 
+@@ -1016,5 +1017,14 @@ ngx_http_rewrite_value(ngx_conf_t *cf, ngx_http_rewrite_loc_conf_t *lcf,
+         return NGX_CONF_ERROR;
+     }
+ 
++    complex_end = ngx_http_script_add_code(lcf->codes,
++                              sizeof(ngx_http_script_complex_value_end_code_t),
++                              &complex);
++    if (complex_end == NULL) {
++        return NGX_CONF_ERROR;
++    }
++
++    complex_end->code = ngx_http_script_complex_value_end_code;
++
+     return NGX_CONF_OK;
+ }
+diff --git a/src/http/ngx_http_script.c b/src/http/ngx_http_script.c
+index 8c5c7319b..5b290636b 100644
+--- a/src/http/ngx_http_script.c
++++ b/src/http/ngx_http_script.c
+@@ -1872,6 +1872,24 @@ ngx_http_script_complex_value_code(ngx_http_script_engine_t *e)
+ }
+ 
+ 
++void
++ngx_http_script_complex_value_end_code(ngx_http_script_engine_t *e)
++{
++    ngx_http_variable_value_t  *val;
++
++    val = e->sp - 1;
++
++    e->ip += sizeof(ngx_http_script_complex_value_end_code_t);
++
++    ngx_log_debug0(NGX_LOG_DEBUG_HTTP, e->request->connection->log, 0,
++                   "http script complex value end");
++
++    if (val->data == e->buf.data) {
++        val->len = e->pos - e->buf.data;
++    }
++}
++
++
+ void
+ ngx_http_script_value_code(ngx_http_script_engine_t *e)
+ {
+diff --git a/src/http/ngx_http_script.h b/src/http/ngx_http_script.h
+index b086b266f..4f2fbd16e 100644
+--- a/src/http/ngx_http_script.h
++++ b/src/http/ngx_http_script.h
+@@ -200,6 +200,11 @@ typedef struct {
+ } ngx_http_script_complex_value_code_t;
+ 
+ 
++typedef struct {
++    ngx_http_script_code_pt     code;
++} ngx_http_script_complex_value_end_code_t;
++
++
+ typedef struct {
+     ngx_http_script_code_pt     code;
+     uintptr_t                   value;
+@@ -263,6 +268,7 @@ void ngx_http_script_equal_code(ngx_http_script_engine_t *e);
+ void ngx_http_script_not_equal_code(ngx_http_script_engine_t *e);
+ void ngx_http_script_file_code(ngx_http_script_engine_t *e);
+ void ngx_http_script_complex_value_code(ngx_http_script_engine_t *e);
++void ngx_http_script_complex_value_end_code(ngx_http_script_engine_t *e);
+ void ngx_http_script_value_code(ngx_http_script_engine_t *e);
+ void ngx_http_script_set_var_code(ngx_http_script_engine_t *e);
+ void ngx_http_script_var_set_handler_code(ngx_http_script_engine_t *e);

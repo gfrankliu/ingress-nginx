@@ -1,20 +1,31 @@
-# Ingress NGINX Retirement
+> [!IMPORTANT]
+> This is a supported replacement of the original [kubernetes/ingress-nginx](https://github.com/kubernetes/ingress-nginx) repository, which was archived on March 24, 2026.
+>
+> Community contributions are not being accepted at this time. The documentation has been carried over directly from the original repository and may not reflect recent changes.
+>
+> We will make a best-effort attempt to address publicly known security vulnerabilities, including CVEs in dependencies and certain source code vulnerabilities when remediation can be achieved safely and with minimal risk. If mitigating a vulnerability would require extensive code changes (for example, adapting to a new API or significant refactoring), we will generally not make that change in order to avoid introducing regressions.
+>
+> Interested in a CVE-free container image of this project? [Contact Chainguard](https://www.chainguard.dev/contact).
 
-## Retiring
+## NGINX source patches and ABI
 
-[What You Need to Know about Ingress NGINX Retirement](https://www.kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/):
+This fork compiles NGINX from source with a series of patches applied from
+`images/nginx/rootfs/patches/` (the `NN_nginx-<version>-*.patch` files). These
+include best-effort backports of NGINX source CVEs that upstream did not ship
+for the bundled NGINX release line.
 
-* Best-effort maintenance will continue until March 2026.
-* Afterward, there will be no further releases, no bugfixes, and no updates to resolve any security vulnerabilities that may be discovered.
-* Existing deployments of Ingress NGINX will not be broken.
-  * Existing project artifacts such as Helm charts and container images will remain available.
-
-# Ingress NGINX Controller
-
-[![CII Best Practices](https://bestpractices.coreinfrastructure.org/projects/5691/badge)](https://bestpractices.coreinfrastructure.org/projects/5691)
-[![Go Report Card](https://goreportcard.com/badge/github.com/kubernetes/ingress-nginx)](https://goreportcard.com/report/github.com/kubernetes/ingress-nginx)
-[![GitHub license](https://img.shields.io/github/license/kubernetes/ingress-nginx.svg)](https://github.com/kubernetes/ingress-nginx/blob/main/LICENSE)
-[![GitHub stars](https://img.shields.io/github/stars/kubernetes/ingress-nginx.svg)](https://github.com/kubernetes/ingress-nginx/stargazers)
+> [!NOTE]
+> Some of these patches add fields to core NGINX structures. For example, the
+> `max_headers` backport for CVE-2026-49975 adds a counter to
+> `ngx_http_headers_in_t`, which is embedded in `ngx_http_request_t`, so it
+> changes the binary layout of those structures relative to stock NGINX.
+> Likewise, the HTTP/2 flow-control backport for CVE-2026-123007 adds a
+> `send_queued` counter to `ngx_http_v2_connection_t`. Every
+> dynamic module shipped in this image is compiled against the patched headers,
+> so the image itself is self-consistent. However, a third-party NGINX dynamic
+> module built against an unpatched NGINX of the same version may be
+> ABI-incompatible and should be rebuilt against this fork's headers before it
+> is loaded into the controller.
 
 ## Overview
 
@@ -108,25 +119,6 @@ the versions listed. Ingress-Nginx versions **may** work on older versions, but 
 
 See [Updating NGINX-Ingress to use the stable Ingress API (July 26, 2021)](https://kubernetes.io/blog/2021/07/26/update-with-ingress-nginx/)
 to upgrade to the stable Ingress API before upgrading to Kubernetes 1.22.
-
-## Get Involved
-
-Thanks for taking the time to join our community and start contributing!
-
-- This project adheres to the [Kubernetes Community Code of Conduct](https://git.k8s.io/community/code-of-conduct.md).
-  By participating in this project, you agree to abide by its terms.
-- **Contributing**: Documentation contributions are welcome.
-
-  - Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for information about the workflow that we
-    expect and instructions on the developer certificate of origin that we require.
-  - Join our Kubernetes Slack channel for developer discussion : [#ingress-nginx-dev](https://kubernetes.slack.com/archives/C021E147ZA4).
-  - Submit GitHub issues for documentation problems.
-    - Please make sure to read the [Issue Reporting Checklist](https://github.com/kubernetes/ingress-nginx/blob/main/CONTRIBUTING.md#issue-reporting-guidelines) before opening an issue. Issues not conforming to the guidelines **may be closed immediately**.
-
-- **Support**:
-
-  - Join the [#ingress-nginx-users](https://kubernetes.slack.com/messages/CANQGM8BA/) channel inside the [Kubernetes Slack](http://slack.kubernetes.io/) to ask questions or get support from the maintainers and other users.
-  - The [GitHub issues](https://github.com/kubernetes/ingress-nginx/issues) in the repository are **exclusively** for bug reports and feature requests.
 
 ## License
 

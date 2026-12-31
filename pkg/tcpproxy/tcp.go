@@ -40,6 +40,15 @@ type TCPProxy struct {
 	Default    *TCPServer
 }
 
+var (
+	tlsHeaderLength     = 5
+	tlsMaxMessageLength = 16384
+)
+
+// tlsRecordTypeHandshake is the TLS record content type of a handshake
+// message, such as the ClientHello.
+const tlsRecordTypeHandshake = 0x16
+
 // Get returns the TCPServer to use for a given host.
 func (p *TCPProxy) Get(host string) *TCPServer {
 	if p.ServerList == nil {
@@ -55,21 +64,63 @@ func (p *TCPProxy) Get(host string) *TCPServer {
 	return p.Default
 }
 
+// getHostname extracts the SNI hostname from a TLS ClientHello. It is a
+// variable so that tests can replace it.
+var getHostname = parser.GetHostname
+
 // Handle reads enough information from the connection to extract the hostname
 // and open a connection to the passthrough server.
 func (p *TCPProxy) Handle(conn net.Conn) {
+	// Handle runs in a goroutine of its own with no other recover, and the
+	// ClientHello parser can panic on malformed input, which would end the
+	// controller. Registered first, this runs last: the deferred Close calls
+	// below still run while the panic unwinds, and a panic in one of them is
+	// recovered here too.
+	defer func() {
+		if r := recover(); r != nil {
+			klog.Warningf("recovered from a panic while handling an SSL passthrough connection from %v: %v", conn.RemoteAddr(), r)
+		}
+	}()
 	defer conn.Close()
-	// See: https://www.ibm.com/docs/en/ztpf/1.1.0.15?topic=sessions-ssl-record-format
-	data := make([]byte, 16384)
+	// It appears that the ClientHello must fit into *one* TLSPlaintext message:
+	// When a client first connects to a server, it is REQUIRED to send the ClientHello as its first TLS message.
+	// Source: https://datatracker.ietf.org/doc/html/rfc8446#section-4.1.2
 
-	length, err := conn.Read(data)
+	// length:  The length (in bytes) of the following TLSPlaintext.fragment. The length MUST NOT exceed 2^14 bytes.
+	// An endpoint that receives a record that exceeds this length MUST terminate the connection with a "record_overflow" alert.
+	// Source: https://datatracker.ietf.org/doc/html/rfc8446#section-5.1
+	// bytes 0  : content type
+	// bytes 1-2: legacy version
+	// bytes 3-4: length
+	// bytes 5+ : message
+	// https://en.wikipedia.org/wiki/Transport_Layer_Security#TLS_record
+	// Thus, we need to allocate 5 + 16384 bytes
+	data := make([]byte, tlsHeaderLength+tlsMaxMessageLength)
+
+	length, err := io.ReadAtLeast(conn, data, tlsHeaderLength)
 	if err != nil {
 		klog.V(4).ErrorS(err, "Error reading data from the connection")
 		return
 	}
 
+	// Only trust the record length if this is a TLS handshake record.
+	// Anything else (for example plain HTTP sent to the TLS port) would make
+	// us wait for a length read from arbitrary bytes, which may never arrive;
+	// pass what we have to the default backend instead.
+	if data[0] == tlsRecordTypeHandshake {
+		// otherwise, ReadAtLeast may produce an index out of bounds
+		clientHelloLength := min(int(data[3])<<8+int(data[4]), tlsMaxMessageLength)
+
+		bLength, err := io.ReadAtLeast(conn, data[length:], tlsHeaderLength+clientHelloLength-length)
+		if err != nil {
+			klog.V(4).ErrorS(err, fmt.Sprintf("Error reading ClientHello of length %d from the connection", clientHelloLength))
+			return
+		}
+		length += bLength
+	}
+
 	proxy := p.Default
-	hostname, err := parser.GetHostname(data)
+	hostname, err := getHostname(data)
 	if err == nil {
 		klog.V(4).InfoS("TLS Client Hello", "host", hostname)
 		proxy = p.Get(hostname)
